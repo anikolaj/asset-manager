@@ -172,27 +172,29 @@ def research(tickers: list[str], equity_service: EquityService) -> None:
         disable_numparse=True,
     ))
 
-    # Correlate matching return dates after aligning the underlying price periods.
-    correlations = calculate_correlation_matrix(returns_by_ticker)
+    # Only compare correlations when at least two unique tickers were supplied.
+    if len(tickers) > 1:
+        # Correlate matching return dates after aligning the underlying price periods.
+        correlations = calculate_correlation_matrix(returns_by_ticker)
 
-    # Format correlation values to two decimals, using N/A for undefined results.
-    matrix_rows = []
-    for ticker in tickers:
-        row = [ticker]
-        for other_ticker in tickers:
-            value = correlations.loc[ticker, other_ticker]
-            row.append(f"{value:.2f}" if isfinite(value) else "N/A")
-        matrix_rows.append(row)
+        # Format correlation values to two decimals, using N/A for undefined results.
+        matrix_rows = []
+        for ticker in tickers:
+            row = [ticker]
+            for other_ticker in tickers:
+                value = correlations.loc[ticker, other_ticker]
+                row.append(f"{value:.2f}" if isfinite(value) else "N/A")
+            matrix_rows.append(row)
 
-    # Print the matrix with tickers labeling both rows and columns.
-    print("\nCorrelation Matrix")
-    print(tabulate(
-        matrix_rows,
-        headers=["Ticker", *tickers],
-        tablefmt="simple",
-        colalign=("left", *("right" for _ in tickers)),
-        disable_numparse=True,
-    ))
+        # Print the matrix with tickers labeling both rows and columns.
+        print("\nCorrelation Matrix")
+        print(tabulate(
+            matrix_rows,
+            headers=["Ticker", *tickers],
+            tablefmt="simple",
+            colalign=("left", *("right" for _ in tickers)),
+            disable_numparse=True,
+        ))
 
     # Show any data or calculation errors after the tables.
     for error in errors:

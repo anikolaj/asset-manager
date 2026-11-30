@@ -292,10 +292,10 @@ def test_research_prints_matrix_when_all_tickers_fail(capsys):
     service = MagicMock()
     service.get_price_history.side_effect = RuntimeError("Unavailable")
 
-    research(["BAD"], service)
+    research(["BAD", "OTHER"], service)
 
     output = capsys.readouterr().out.split("Correlation Matrix", 1)[1]
-    assert next(line for line in output.splitlines() if line.startswith("BAD ")).split() == ["BAD", "N/A"]
+    assert next(line for line in output.splitlines() if line.startswith("BAD ")).split() == ["BAD", "N/A", "N/A"]
 
 
 def test_daily_returns_public_function_preserves_dates_and_skips_invalid_pairs():
@@ -365,5 +365,33 @@ def test_research_calculates_returns_once_per_successful_unique_ticker(capsys):
 
     assert calculate.call_count == 2
     output = capsys.readouterr().out
-    assert "1122.50%" in output
+    assert "1122.50%" in output  # expected annual volatility
     assert "-1.00" in output.split("Correlation Matrix")[1]
+
+
+@pytest.mark.parametrize("tickers", [["A"], ["a", "A"]])
+def test_research_skips_correlation_matrix_for_one_unique_ticker(capsys, tickers):
+    service = MagicMock()
+    service.get_price_history.return_value = price_history([100, 150, 75])
+
+    with patch("asset_manager.research.calculate_correlation_matrix") as calculate:
+        research(tickers, service)
+
+    output = capsys.readouterr().out
+    assert "Annual Return" in output
+    assert "1122.50%" in output
+    assert "Correlation Matrix" not in output
+    calculate.assert_not_called()
+    service.get_price_history.assert_called_once()
+
+
+def test_research_single_failed_ticker_still_reports_error(capsys):
+    service = MagicMock()
+    service.get_price_history.side_effect = RuntimeError("Unavailable")
+
+    research(["BAD"], service)
+
+    output = capsys.readouterr().out
+    assert "Correlation Matrix" not in output
+    assert "BAD: Unavailable" in output
+    assert "N/A" in output
