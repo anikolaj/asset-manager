@@ -1,7 +1,9 @@
 import cmd
 import os
+from math import isfinite
 from typing import IO
 
+from asset_manager.analyze import analyze
 from asset_manager.cli.portfolio_operations import deposit, trade_equity
 from asset_manager.database import Database
 from asset_manager.equity_service import EquityService
@@ -204,6 +206,53 @@ class CLI(cmd.Cmd):
             return
 
         research(tickers, equity_service=self.equity_service)
+
+    def do_analyze(self, args: str) -> None:
+        """
+        Displays individual and portfolio annual volatility for a theoretical allocation.
+
+        Usage:
+            analyze <ticker>:<weight> [ticker:weight ...]
+
+        Weights are decimal fractions, so 0.60 represents 60%.
+        Weights must be nonnegative and sum to 1. All holdings use the same daily return sample.
+
+        Examples:
+            analyze SPY:0.60 IEF:0.25 GLD:0.15
+        """
+        allocations = args.split()
+        if not allocations:
+            print('INVALID COMMAND FORMAT - MUST BE "ANALYZE <TICKER>:<WEIGHT> [TICKER:WEIGHT ...]"')
+            return
+
+        # Parse and validate every allocation before passing it to analysis.
+        weights: dict[str, float] = {}
+        try:
+            for allocation in allocations:
+                parts = allocation.split(":")
+
+                # confirm ticker and weight are valid
+                if len(parts) != 2 or not parts[0]:
+                    raise ValueError(f'expected TICKER:WEIGHT, received "{allocation}"')
+
+                ticker = parts[0].upper()
+                weight = float(parts[1])
+
+                # confirm weight is finite and ticker is not duplicated
+                if not isfinite(weight):
+                    raise ValueError(f"weight for {ticker} must be finite")
+                if ticker in weights:
+                    raise ValueError(f"duplicate ticker: {ticker}")
+
+                weights[ticker] = weight
+        except ValueError as error:
+            print(f"INVALID ANALYZE - {error}")
+            return
+
+        try:
+            analyze(weights, equity_service=self.equity_service)
+        except ValueError as error:
+            print(f"UNABLE TO ANALYZE - {error}")
 
     def do_rates(self, _) -> None:
         """
