@@ -5,7 +5,13 @@ from unittest.mock import MagicMock, patch
 import pandas as pd
 import pytest
 
-from asset_manager.analyze import analyze, calculate_portfolio_annual_volatility, validate_weights
+from asset_manager.analyze import (
+    analyze,
+    calculate_annual_covariance,
+    calculate_portfolio_annual_volatility,
+    calculate_risk_contributions,
+    validate_weights,
+)
 from asset_manager.cli import CLI
 
 
@@ -73,8 +79,13 @@ def test_analyze_prints_asset_and_portfolio_volatility_and_fetches_once(capsys):
 
     output = capsys.readouterr().out
     assert "Annual Volatility" in output
-    assert next(line for line in output.splitlines() if line.startswith("A ")).split() == ["A", "60.00%", "158.75%"]
-    assert next(line for line in output.splitlines() if line.startswith("B ")).split() == ["B", "40.00%", "158.75%"]
+    assert "Risk Contribution" in output
+    assert next(line for line in output.splitlines() if line.startswith("A ")).split() == [
+        "A", "60.00%", "158.75%", "85.71%",
+    ]
+    assert next(line for line in output.splitlines() if line.startswith("B ")).split() == [
+        "B", "40.00%", "158.75%", "14.29%",
+    ]
     assert "Portfolio Analysis\n" + "-" * 32 in output
     assert "Annualized Volatility  84.00%" in output
     assert service.get_price_history.call_count == 2
@@ -95,8 +106,12 @@ def test_analyze_uses_same_overlap_for_asset_and_portfolio_volatility(capsys):
     analyze({"A": 0.6, "B": 0.4}, service)
 
     output = capsys.readouterr().out
-    assert next(line for line in output.splitlines() if line.startswith("A ")).split() == ["A", "60.00%", "112.25%"]
-    assert next(line for line in output.splitlines() if line.startswith("B ")).split() == ["B", "40.00%", "224.50%"]
+    assert next(line for line in output.splitlines() if line.startswith("A ")).split() == [
+        "A", "60.00%", "112.25%", "-300.00%",
+    ]
+    assert next(line for line in output.splitlines() if line.startswith("B ")).split() == [
+        "B", "40.00%", "224.50%", "400.00%",
+    ]
     assert "Annualized Volatility  22.45%" in output
 
 
@@ -133,3 +148,82 @@ def test_cli_reports_invalid_weights_without_fetching_data(capsys):
     cli.onecmd("analyze SPY:0.60 IEF:0.25")
     assert "UNABLE TO ANALYZE - Weights must sum to 1" in capsys.readouterr().out
     service.get_price_history.assert_not_called()
+
+
+def test_risk_contributions_match_known_result_and_align_covariance_labels():
+    weights = pd.Series({"A": 0.6, "B": 0.4})
+    covariance = pd.DataFrame([[0.01, -0.005], [-0.005, 0.01]], index=weights.index, columns=weights.index)
+    covariance = covariance.loc[["B", "A"], ["B", "A"]]
+
+    contributions = calculate_risk_contributions(weights, covariance * 252)
+
+    assert list(contributions.index) == ["A", "B"]
+    assert contributions["A"] == pytest.approx(6 / 7)
+    assert contributions["B"] == pytest.approx(1 / 7)
+    assert contributions.sum() == pytest.approx(1)
+
+
+def test_annualization_does_not_change_percentage_risk_contributions():
+    weights = pd.Series({"A": 0.6, "B": 0.4})
+    covariance = pd.DataFrame([[0.04, 0.01], [0.01, 0.02]], index=weights.index, columns=weights.index)
+    pd.testing.assert_series_equal(
+        calculate_risk_contributions(weights, covariance),
+        calculate_risk_contributions(weights, covariance * 252),
+    )
+
+
+@pytest.mark.parametrize("weights, expected", [
+    ({"A": 1.0}, {"A": 1.0}),
+    ({"A": 1.0, "B": 0.0}, {"A": 1.0, "B": 0.0}),
+])
+def test_single_or_zero_weight_risk_contribution(weights, expected):
+    index = list(weights)
+    covariance = pd.DataFrame(0.04, index=index, columns=index)
+    contributions = calculate_risk_contributions(pd.Series(weights), covariance)
+    for ticker, value in expected.items():
+        assert contributions[ticker] == pytest.approx(value)
+
+
+def test_negative_risk_contributions_are_preserved():
+    weights = pd.Series({"A": 0.6, "B": 0.4})
+    covariance = pd.DataFrame([[0.005, -0.01], [-0.01, 0.02]], index=weights.index, columns=weights.index)
+    contributions = calculate_risk_contributions(weights, covariance)
+    assert contributions["A"] == pytest.approx(-3)
+    assert contributions["B"] == pytest.approx(4)
+    assert contributions.sum() == pytest.approx(1)
+
+
+@pytest.mark.parametrize("values", [[[0, 0], [0, 0]], [[1, -1], [-1, 1]]])
+def test_risk_contributions_reject_zero_portfolio_volatility(values):
+    weights = pd.Series({"A": 0.5, "B": 0.5})
+    covariance = pd.DataFrame(values, index=weights.index, columns=weights.index)
+    with pytest.raises(ValueError, match="undefined for zero volatility"):
+        calculate_risk_contributions(weights, covariance)
+
+
+def test_annual_covariance_uses_shared_sample_and_annualizes():
+    returns = pd.DataFrame({"B": [float("nan"), 0, 0.1, -0.1], "A": [100, 0.1, -0.1, 0]})
+    covariance = calculate_annual_covariance({"A": 0.6, "B": 0.4}, returns)
+    expected = pd.DataFrame([[2.52, -1.26], [-1.26, 2.52]], index=["A", "B"], columns=["A", "B"])
+    pd.testing.assert_frame_equal(covariance, expected)
+
+
+def test_analyze_zero_volatility_keeps_output_with_unavailable_risk_contributions(capsys):
+    service = MagicMock()
+    service.get_price_history.return_value = history([100, 100, 100])
+
+    analyze({"A": 1.0}, service)
+
+    output = capsys.readouterr().out
+    row = next(line for line in output.splitlines() if line.startswith("A "))
+    assert row.split() == ["A", "100.00%", "0.00%", "N/A"]
+    assert "Annualized Volatility  0.00%" in output
+
+
+def test_analyze_calculates_covariance_once(capsys):
+    service = MagicMock()
+    service.get_price_history.side_effect = [history([100, 110, 99, 99]), history([100, 100, 110, 99])]
+    with patch("asset_manager.analyze.calculate_annual_covariance", wraps=calculate_annual_covariance) as calculate:
+        analyze({"A": 0.6, "B": 0.4}, service)
+    calculate.assert_called_once()
+    assert "Risk Contribution" in capsys.readouterr().out

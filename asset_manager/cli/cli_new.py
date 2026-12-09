@@ -209,7 +209,7 @@ class CLI(cmd.Cmd):
 
     def do_analyze(self, args: str) -> None:
         """
-        Displays individual and portfolio annual volatility for a theoretical allocation.
+        Displays annual volatility and each ticker's risk contribution for a theoretical allocation.
 
         Usage:
             analyze <ticker>:<weight> [ticker:weight ...]
