@@ -9,7 +9,10 @@ from asset_manager.analyze import (
     analyze,
     calculate_annual_covariance,
     calculate_portfolio_annual_volatility,
+    calculate_portfolio_returns,
+    calculate_portfolio_values,
     calculate_risk_contributions,
+    calculate_sharpe_ratio,
     validate_weights,
 )
 from asset_manager.cli import CLI
@@ -227,3 +230,126 @@ def test_analyze_calculates_covariance_once(capsys):
         analyze({"A": 0.6, "B": 0.4}, service)
     calculate.assert_called_once()
     assert "Risk Contribution" in capsys.readouterr().out
+
+
+def test_portfolio_returns_match_weight_labels_and_preserve_dates():
+    dates = [date(2026, 1, 6), date(2026, 1, 7), date(2026, 1, 8)]
+    returns = pd.DataFrame({"B": [0, 0.1, -0.1], "UNUSED": [1, 1, 1], "A": [0.1, -0.1, 0]}, index=dates)
+    result = calculate_portfolio_returns(pd.Series({"A": 0.6, "B": 0.4}), returns)
+    assert list(result.index) == dates
+    assert list(result) == pytest.approx([0.06, -0.02, -0.04])
+
+
+def test_portfolio_values_compound_and_include_starting_capital():
+    start = date(2026, 1, 5)
+    # Deliberately unordered input; compound in chronological order.
+    returns = pd.Series({start + timedelta(days=2): -0.1, start + timedelta(days=1): 0.1})
+    values = calculate_portfolio_values(returns, start)
+    assert list(values.index) == [start, start + timedelta(days=1), start + timedelta(days=2)]
+    assert list(values) == pytest.approx([100_000, 110_000, 99_000])
+
+
+def test_custom_starting_capital_scales_simulated_values():
+    start = date(2026, 1, 5)
+    returns = pd.Series({start + timedelta(days=1): 0.1, start + timedelta(days=2): -0.1})
+    base = calculate_portfolio_values(returns, start)
+    scaled = calculate_portfolio_values(returns, start, initial_value=200_000)
+    pd.testing.assert_series_equal(scaled, base * 2)
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), -1, -1.1])
+def test_simulation_rejects_invalid_portfolio_returns(value):
+    start = date(2026, 1, 5)
+    with pytest.raises(ValueError, match="Portfolio returns must be finite"):
+        calculate_portfolio_values(pd.Series({start + timedelta(days=1): value}), start)
+
+
+def test_simulation_rejects_empty_returns_and_invalid_start_date():
+    start = date(2026, 1, 5)
+    with pytest.raises(ValueError, match="returns are required"):
+        calculate_portfolio_values(pd.Series(dtype=float), start)
+    with pytest.raises(ValueError, match="must precede"):
+        calculate_portfolio_values(pd.Series({start: 0.1}), start)
+
+
+def test_sharpe_uses_arithmetic_mean_and_sample_deviation():
+    returns = pd.Series([0.01, 0.02, -0.01])
+    expected = (0.02 / 3) / sqrt(0.0002333333333333333) * sqrt(252)
+    assert calculate_sharpe_ratio(returns) == pytest.approx(expected)
+
+
+def test_sharpe_subtracts_equivalent_daily_risk_free_rate():
+    returns = pd.Series([0.01, 0.02, -0.01])
+    daily_rate = 1.05 ** (1 / 252) - 1
+    expected = ((0.02 / 3) - daily_rate) / sqrt(0.0002333333333333333) * sqrt(252)
+    assert calculate_sharpe_ratio(returns, annual_risk_free_rate=0.05) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("values", [[], [0.1], [0, 0, 0], [0.1, float("nan")], [0.1, float("inf")]])
+def test_sharpe_rejects_insufficient_nonfinite_or_zero_volatility_returns(values):
+    with pytest.raises(ValueError):
+        calculate_sharpe_ratio(pd.Series(values, dtype=float))
+
+
+def test_analyze_historical_performance_uses_full_compounded_path(capsys):
+    service = MagicMock()
+    service.get_price_history.side_effect = [history([100, 110, 99, 99]), history([100, 100, 110, 99])]
+    analyze({"A": 0.6, "B": 0.4}, service)
+
+    output = capsys.readouterr().out
+    # Weighted returns +6%, -2%, -4% give a final wealth factor of 0.997248 over three days.
+    expected_cagr = 0.997248 ** (365.25 / 3) - 1
+    assert f"Historical CAGR        {expected_cagr:.2%}" in output
+    assert "Maximum Drawdown       -5.92%" in output
+    assert float(next(line for line in output.splitlines() if line.startswith("Sharpe Ratio (Rf=0%)")).split()[-1]) == 0
+    labels = ["Historical CAGR", "Annualized Volatility", "Maximum Drawdown", "Sharpe Ratio (Rf=0%)"]
+    assert [output.index(label) for label in labels] == sorted(output.index(label) for label in labels)
+
+
+def test_analyze_initial_loss_is_included_in_drawdown(capsys):
+    service = MagicMock()
+    service.get_price_history.return_value = history([100, 90, 90])
+
+    analyze({"A": 1.0}, service)
+
+    assert "Maximum Drawdown       -10.00%" in capsys.readouterr().out
+
+
+def test_analyze_cagr_uses_actual_dates_and_shorter_history(capsys):
+    start = date(2020, 1, 1)
+    service = MagicMock()
+    service.get_price_history.return_value = {
+        start: 100, start + timedelta(days=730): 110, start + timedelta(days=1461): 121,
+    }
+
+    analyze({"A": 1.0}, service)
+
+    assert f"Historical CAGR        {1.21 ** 0.25 - 1:.2%}" in capsys.readouterr().out
+
+
+def test_analyze_zero_volatility_keeps_other_historical_metrics(capsys):
+    service = MagicMock()
+    service.get_price_history.return_value = history([100, 100, 100])
+
+    analyze({"A": 1.0}, service)
+
+    output = capsys.readouterr().out
+    assert "Historical CAGR        0.00%" in output
+    assert "Maximum Drawdown       0.00%" in output
+    assert "Sharpe Ratio (Rf=0%)   N/A" in output
+
+
+def test_analyze_does_not_silently_simulate_across_interior_missing_data(capsys):
+    service = MagicMock()
+    service.get_price_history.side_effect = [
+        history([100, 110, 99, 100, 110, 99, 100]),
+        history([100, 110, 99, float("nan"), 110, 99, 100]),
+    ]
+
+    analyze({"A": 0.5, "B": 0.5}, service)
+
+    output = capsys.readouterr().out
+    assert "Historical CAGR        N/A" in output
+    assert "Maximum Drawdown       N/A" in output
+    assert "Historical simulation unavailable: Missing prices inside the shared period" in output
+    assert "Annualized Volatility  N/A" not in output

@@ -7,7 +7,13 @@ import pandas as pd
 from tabulate import tabulate
 
 from asset_manager.equity_service import EquityService
-from asset_manager.research import align_price_histories, calculate_annual_volatility, calculate_daily_returns
+from asset_manager.research import (
+    align_price_histories,
+    calculate_annual_return,
+    calculate_annual_volatility,
+    calculate_daily_returns,
+    calculate_maximum_drawdown,
+)
 
 
 def validate_weights(weights: dict[str, float]) -> None:
@@ -67,8 +73,59 @@ def calculate_risk_contributions(weights: pd.Series, covariance: pd.DataFrame) -
     return risk_contributions / portfolio_volatility
 
 
+def calculate_portfolio_returns(weights: pd.Series, returns: pd.DataFrame) -> pd.Series:
+    """Calculate fixed-weight daily portfolio returns; callers validate weights and align dates."""
+    returns = returns.loc[:, weights.index]
+    return returns @ weights
+
+
+def calculate_portfolio_values(
+    portfolio_returns: pd.Series, start_date: date, initial_value: float = 100_000,
+) -> pd.Series:
+    """Compound returns and prepend the initial value on the first holding period's start date."""
+    portfolio_returns = portfolio_returns.sort_index()
+
+    if portfolio_returns.empty:
+        raise ValueError("Portfolio returns are required for historical simulation")
+    if start_date >= portfolio_returns.index[0]:
+        raise ValueError("Simulation start date must precede the first return date")
+    if not isfinite(initial_value) or initial_value <= 0:
+        raise ValueError("Initial portfolio value must be positive and finite")
+    if any(not isfinite(value) or value <= -1 for value in portfolio_returns):
+        raise ValueError("Portfolio returns must be finite and greater than -100%")
+
+    portfolio_values = initial_value * (1 + portfolio_returns).cumprod()
+    if not all(isfinite(value) and value > 0 for value in portfolio_values):
+        raise ValueError("Simulated portfolio values must be positive and finite")
+
+    return pd.concat(
+        [pd.Series([initial_value], index=[start_date]), portfolio_values],
+        verify_integrity=True,
+    )
+
+
+def calculate_sharpe_ratio(portfolio_returns: pd.Series, annual_risk_free_rate: float = 0.0) -> float:
+    """Annualize mean daily excess return / sample standard deviation, assuming 252 trading days."""
+    if not isfinite(annual_risk_free_rate) or annual_risk_free_rate <= -1:
+        raise ValueError("Annual risk-free rate must be finite and greater than -100%")
+    if len(portfolio_returns) < 2 or not all(isfinite(value) for value in portfolio_returns):
+        raise ValueError("At least two finite daily portfolio returns are required")
+
+    daily_risk_free_rate = (1 + annual_risk_free_rate) ** (1 / 252) - 1
+    
+    daily_volatility = float(portfolio_returns.std(ddof=1))
+    if daily_volatility == 0:
+        raise ValueError("Sharpe ratio undefined for zero volatility")
+
+    sharpe = float((portfolio_returns.mean() - daily_risk_free_rate) / daily_volatility * sqrt(252))
+    if not isfinite(sharpe):
+        raise ValueError("Sharpe ratio could not be calculated")
+
+    return sharpe
+
+
 def analyze(weights: dict[str, float], equity_service: EquityService) -> None:
-    """Print annual volatility and risk contributions using one shared daily return sample."""
+    """Simulate a daily-rebalanced portfolio without costs, using one shared return sample and 0% risk-free rate."""
     validate_weights(weights)
     today = date.today()
     start_date = date(today.year - 5, today.month, 1)
@@ -86,10 +143,11 @@ def analyze(weights: dict[str, float], equity_service: EquityService) -> None:
 
     # Align prices before calculating returns so gaps cannot create mismatched return periods.
     price_histories = align_price_histories(price_histories)
-    returns = pd.DataFrame({
+    all_returns = pd.DataFrame({
         ticker: pd.Series(calculate_daily_returns(prices), dtype=float)
         for ticker, prices in price_histories.items()
-    }).sort_index().dropna()
+    }).sort_index()
+    returns = all_returns.dropna()
 
     # Reuse annualized covariance for both portfolio volatility and risk contributions.
     covariance = calculate_annual_covariance(weights, returns)
@@ -100,6 +158,31 @@ def analyze(weights: dict[str, float], equity_service: EquityService) -> None:
     else:
         # Percentage contributions are undefined at zero risk; retain the volatility output.
         risk_contributions = pd.Series(float("nan"), index=weight_vector.index)
+
+    # Compound fixed-weight daily returns, retaining the initial capital for CAGR and drawdown.
+    portfolio_returns = calculate_portfolio_returns(weight_vector, returns)
+    simulation_error = None
+    try:
+        # Skipping interior return gaps would create a misleading historical value curve.
+        if all_returns.loc[returns.index[0]:returns.index[-1]].isna().any().any():
+            raise ValueError("Missing prices inside the shared period prevent a continuous historical simulation")
+
+        price_dates = sorted(next(iter(price_histories.values())))
+        simulation_start = price_dates[price_dates.index(returns.index[0]) - 1]
+        
+        portfolio_values = calculate_portfolio_values(portfolio_returns, simulation_start)
+
+        historical_cagr = f"{calculate_annual_return(portfolio_values.to_dict()):.2%}"
+        maximum_drawdown = f"{calculate_maximum_drawdown(portfolio_values.to_dict()):.2%}"
+    except ValueError as error:
+        historical_cagr = maximum_drawdown = "N/A"
+        simulation_error = str(error)
+
+    # Sharpe uses mean daily returns, rather than CAGR, and a zero risk-free rate by default.
+    try:
+        sharpe_ratio = f"{calculate_sharpe_ratio(portfolio_returns):.2f}"
+    except ValueError:
+        sharpe_ratio = "N/A"
 
     # Use the common sample for individual volatility as well as the portfolio covariance.
     print(tabulate(
@@ -119,4 +202,9 @@ def analyze(weights: dict[str, float], equity_service: EquityService) -> None:
     ))
     print("\nPortfolio Analysis")
     print("-" * 32)
+    print(f"Historical CAGR        {historical_cagr}")
     print(f"Annualized Volatility  {portfolio_volatility:.2%}")
+    print(f"Maximum Drawdown       {maximum_drawdown}")
+    print(f"Sharpe Ratio (Rf=0%)   {sharpe_ratio}")
+    if simulation_error:
+        print(f"Historical simulation unavailable: {simulation_error}")
