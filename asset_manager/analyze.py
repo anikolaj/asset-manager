@@ -112,7 +112,7 @@ def calculate_sharpe_ratio(portfolio_returns: pd.Series, annual_risk_free_rate: 
         raise ValueError("At least two finite daily portfolio returns are required")
 
     daily_risk_free_rate = (1 + annual_risk_free_rate) ** (1 / 252) - 1
-    
+
     daily_volatility = float(portfolio_returns.std(ddof=1))
     if daily_volatility == 0:
         raise ValueError("Sharpe ratio undefined for zero volatility")
@@ -124,17 +124,30 @@ def calculate_sharpe_ratio(portfolio_returns: pd.Series, annual_risk_free_rate: 
     return sharpe
 
 
-def analyze(weights: dict[str, float], equity_service: EquityService) -> None:
+def analyze(
+    weights: dict[str, float],
+    equity_service: EquityService,
+    *,
+    start_date: date | None = None,
+    end_date: date | None = None,
+) -> None:
     """Simulate a daily-rebalanced portfolio without costs, using one shared return sample and 0% risk-free rate."""
+    # An end-only request uses approximately five years ending on the supplied date.
+    if end_date is None:
+        end_date = date.today()
+    if start_date is None:
+        start_date = date(end_date.year - 5, end_date.month, 1)
+    if start_date >= end_date:
+        raise ValueError("Start date must be before end date")
+
+    # Validate weights before retrieving price histories.
     validate_weights(weights)
-    today = date.today()
-    start_date = date(today.year - 5, today.month, 1)
 
     # Fetch each holding once; unavailable holdings must not change the requested allocation.
     price_histories = {}
     for ticker in weights:
         try:
-            prices = equity_service.get_price_history(ticker, start_date, today)
+            prices = equity_service.get_price_history(ticker, start_date, end_date)
         except Exception as error:
             raise ValueError(f"Unable to retrieve price history for {ticker}: {error}") from error
         if not prices:
@@ -169,7 +182,7 @@ def analyze(weights: dict[str, float], equity_service: EquityService) -> None:
 
         price_dates = sorted(next(iter(price_histories.values())))
         simulation_start = price_dates[price_dates.index(returns.index[0]) - 1]
-        
+
         portfolio_values = calculate_portfolio_values(portfolio_returns, simulation_start)
 
         historical_cagr = f"{calculate_annual_return(portfolio_values.to_dict()):.2%}"

@@ -1,9 +1,11 @@
+import argparse
 import cmd
 import os
 from math import isfinite
 from typing import IO
 
 from asset_manager.analyze import analyze
+from asset_manager.cli.parsers import parse_analyze_arguments
 from asset_manager.cli.portfolio_operations import deposit, trade_equity
 from asset_manager.database import Database
 from asset_manager.equity_service import EquityService
@@ -212,24 +214,31 @@ class CLI(cmd.Cmd):
         Displays volatility, risk contributions, and historical performance for a theoretical allocation.
 
         Usage:
-            analyze <ticker>:<weight> [ticker:weight ...]
+            analyze <ticker>:<weight> [ticker:weight ...] [--start_date YYYY-MM-DD] [--end_date YYYY-MM-DD]
 
         Weights are decimal fractions, so 0.60 represents 60%.
         Weights must be nonnegative and sum to 1. All holdings use the same daily return sample.
         Simulation assumes daily rebalancing without costs.
+        Date flags select the price history range, including both endpoints when prices are available.
+        End defaults to today; start defaults to the first of the month five years before end.
 
         Examples:
             analyze SPY:0.60 IEF:0.25 GLD:0.15
+            analyze SPY:0.60 IEF:0.25 GLD:0.15 --start_date 2022-01-01 --end_date 2025-12-31
         """
-        allocations = args.split()
-        if not allocations:
-            print('INVALID COMMAND FORMAT - MUST BE "ANALYZE <TICKER>:<WEIGHT> [TICKER:WEIGHT ...]"')
+        try:
+            arguments = parse_analyze_arguments(args)
+        except (ValueError, argparse.ArgumentError) as error:
+            print(f"INVALID ANALYZE - {error}")
+            return
+        except SystemExit:
+            # argparse help and usage errors must return to the prompt rather than exit the app.
             return
 
         # Parse and validate every allocation before passing it to analysis.
         weights: dict[str, float] = {}
         try:
-            for allocation in allocations:
+            for allocation in arguments.allocations:
                 parts = allocation.split(":")
 
                 # confirm ticker and weight are valid
@@ -251,7 +260,10 @@ class CLI(cmd.Cmd):
             return
 
         try:
-            analyze(weights, equity_service=self.equity_service)
+            analyze(
+                weights, equity_service=self.equity_service,
+                start_date=arguments.start_date, end_date=arguments.end_date,
+            )
         except ValueError as error:
             print(f"UNABLE TO ANALYZE - {error}")
 

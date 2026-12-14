@@ -16,6 +16,7 @@ from asset_manager.analyze import (
     validate_weights,
 )
 from asset_manager.cli import CLI
+from asset_manager.cli.parsers import parse_analyze_arguments
 
 
 def history(values, start=date(2026, 1, 5)):
@@ -142,7 +143,9 @@ def test_cli_passes_weights_and_configured_service_to_analyze():
     cli = CLI(MagicMock(), MagicMock(), service, MagicMock())
     with patch("asset_manager.cli.cli_new.analyze") as run_analysis:
         cli.onecmd("analyze spy:0.60 IEF:0.25 GLD:0.15")
-    run_analysis.assert_called_once_with({"SPY": 0.60, "IEF": 0.25, "GLD": 0.15}, equity_service=service)
+    run_analysis.assert_called_once_with(
+        {"SPY": 0.60, "IEF": 0.25, "GLD": 0.15}, equity_service=service, start_date=None, end_date=None,
+    )
 
 
 def test_cli_reports_invalid_weights_without_fetching_data(capsys):
@@ -151,6 +154,110 @@ def test_cli_reports_invalid_weights_without_fetching_data(capsys):
     cli.onecmd("analyze SPY:0.60 IEF:0.25")
     assert "UNABLE TO ANALYZE - Weights must sum to 1" in capsys.readouterr().out
     service.get_price_history.assert_not_called()
+
+
+@pytest.mark.parametrize("args, expected_start, expected_end", [
+    ("SPY:1", None, None),
+    ("SPY:1 --start_date 2022-01-01", date(2022, 1, 1), None),
+    ("--end_date 2025-12-31 SPY:1", None, date(2025, 12, 31)),
+    ("SPY:0.6 --start_date 2022-01-01 IEF:0.4 --end_date 2024-02-29", date(2022, 1, 1), date(2024, 2, 29)),
+])
+def test_analyze_argument_parser_accepts_optional_dates(args, expected_start, expected_end):
+    arguments = parse_analyze_arguments(args)
+    assert arguments.start_date == expected_start
+    assert arguments.end_date == expected_end
+    assert arguments.allocations == (["SPY:0.6", "IEF:0.4"] if "IEF" in args else ["SPY:1"])
+
+
+def test_cli_passes_parsed_dates_to_analysis():
+    service = MagicMock()
+    cli = CLI(MagicMock(), MagicMock(), service, MagicMock())
+    with patch("asset_manager.cli.cli_new.analyze") as run_analysis:
+        cli.onecmd("analyze spy:0.6 IEF:0.4 --start_date 2022-01-01 --end_date 2025-12-31")
+    run_analysis.assert_called_once_with(
+        {"SPY": 0.6, "IEF": 0.4}, equity_service=service,
+        start_date=date(2022, 1, 1), end_date=date(2025, 12, 31),
+    )
+
+
+@pytest.mark.parametrize("args", [
+    "SPY:1 --start_date 2022-02-30", "SPY:1 --end_date 2023-02-29",
+    "SPY:1 --start_date 20220101", "SPY:1 --end_date 01/01/2022",
+    "SPY:1 --start_date", "SPY:1 --unknown 2022-01-01", "",
+    "--start_date 2022-01-01", 'SPY:1 --start_date "2022-01-01',
+])
+def test_cli_invalid_analyze_flags_report_error_without_exiting_or_running(args, capsys):
+    cli = CLI(MagicMock(), MagicMock(), MagicMock(), MagicMock())
+    with patch("asset_manager.cli.cli_new.analyze") as run_analysis:
+        cli.onecmd(f"analyze {args}")
+    run_analysis.assert_not_called()
+    captured = capsys.readouterr()
+    assert "INVALID ANALYZE" in captured.out or "error:" in captured.err
+
+
+def test_analyze_flag_help_does_not_exit_or_run_analysis(capsys):
+    cli = CLI(MagicMock(), MagicMock(), MagicMock(), MagicMock())
+    with patch("asset_manager.cli.cli_new.analyze") as run_analysis:
+        cli.onecmd("analyze --help")
+    run_analysis.assert_not_called()
+    output = capsys.readouterr().out
+    assert "--start_date" in output
+    assert "--end_date" in output
+    assert "inclusive start" in output
+    assert "defaults to today" in output
+
+
+@pytest.mark.parametrize("start, end, expected_start, expected_end", [
+    (date(2022, 1, 1), date(2025, 12, 31), date(2022, 1, 1), date(2025, 12, 31)),
+    (date(2022, 1, 1), None, date(2022, 1, 1), date.today()),
+    (None, date(2020, 2, 29), date(2015, 2, 1), date(2020, 2, 29)),
+])
+def test_analyze_requests_selected_date_range(start, end, expected_start, expected_end, capsys):
+    service = MagicMock()
+    service.get_price_history.return_value = history([100, 110, 99], expected_start)
+
+    analyze({"A": 1}, service, start_date=start, end_date=end)
+
+    service.get_price_history.assert_called_once_with("A", expected_start, expected_end)
+    assert "Historical CAGR" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("start, end", [
+    (date(2025, 1, 1), date(2024, 1, 1)),
+    (date(2025, 1, 1), date(2025, 1, 1)),
+])
+def test_analyze_rejects_invalid_date_range_before_fetching(start, end):
+    service = MagicMock()
+    with pytest.raises(ValueError, match="Start date must be before end date"):
+        analyze({"A": 1}, service, start_date=start, end_date=end)
+    service.get_price_history.assert_not_called()
+
+
+def test_cli_reports_invalid_date_range_without_fetching(capsys):
+    service = MagicMock()
+    cli = CLI(MagicMock(), MagicMock(), service, MagicMock())
+
+    cli.onecmd("analyze SPY:1 --start_date 2025-01-01 --end_date 2024-01-01")
+
+    assert "UNABLE TO ANALYZE - Start date must be before end date" in capsys.readouterr().out
+    service.get_price_history.assert_not_called()
+
+
+def test_cli_date_flags_control_simulated_history(capsys):
+    service = MagicMock()
+    available = history([1, 100, 90, 90, 10], date(2022, 1, 1))
+    service.get_price_history.side_effect = lambda ticker, start, end: {
+        day: price for day, price in available.items() if start <= day <= end
+    }
+    cli = CLI(MagicMock(), MagicMock(), service, MagicMock())
+
+    cli.onecmd("analyze SPY:1 --start_date 2022-01-02 --end_date 2022-01-04")
+
+    service.get_price_history.assert_called_once_with("SPY", date(2022, 1, 2), date(2022, 1, 4))
+    output = capsys.readouterr().out
+    assert "Maximum Drawdown       -10.00%" in output
+    expected_cagr = 0.9 ** (365.25 / 2) - 1
+    assert f"Historical CAGR        {expected_cagr:.2%}" in output
 
 
 def test_risk_contributions_match_known_result_and_align_covariance_labels():
