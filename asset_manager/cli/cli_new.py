@@ -5,7 +5,7 @@ from math import isfinite
 from typing import IO
 
 from asset_manager.analyze import analyze
-from asset_manager.cli.parsers import parse_analyze_arguments
+from asset_manager.cli.parsers import parse_analyze_arguments, parse_trade_quantity
 from asset_manager.cli.portfolio_operations import deposit, trade_equity
 from asset_manager.database import Database
 from asset_manager.equity_service import EquityService
@@ -81,14 +81,13 @@ class CLI(cmd.Cmd):
         """
         command = args.split()
 
-        if len(command) != 3:
+        if len(command) != 2:
             print('INVALID COMMAND FORMAT - MUST BE "BUY <TICKER> <SHARES>"')
             return
 
-        ticker = command[1]
-        shares = round(float(command[2]), 4)
-
         try:
+            ticker = command[0].upper()
+            shares = parse_trade_quantity(command[1])
             trade_equity(
                 portfolio=self.portfolio_analyzer.portfolio,
                 ticker=ticker,
@@ -97,6 +96,8 @@ class CLI(cmd.Cmd):
                 equity_service=self.equity_service,
             )
             self.portfolio_analyzer.analyze()
+        except ValueError as error:
+            print(f"INVALID BUY - {error}")
         except Exception as e:
             print("Exception occurred while trying to buy asset. Please view below")
             print(f"EXCEPTION - {e}")
@@ -120,43 +121,38 @@ class CLI(cmd.Cmd):
         """
         command = args.split()
 
-        if len(command) != 3:
+        if len(command) != 2:
             print('INVALID COMMAND FORMAT - MUST BE "SELL <TICKER> <SHARES>"')
             print('SHARES = numeric value or "ALL"')
             return
 
-        ticker = command[1]
-        shares_str = command[2]
-
-        if shares_str == "ALL":
-            equity = next(
-                (
-                    eq
-                    for eq in self.portfolio_analyzer.portfolio.equities
-                    if eq.ticker == ticker
-                ),
-                None,
-            )
-
-            if equity is not None:
+        try:
+            ticker = command[0].upper()
+            shares_str = command[1]
+            if shares_str.upper() == "ALL":
+                equity = next(
+                    (eq for eq in self.portfolio_analyzer.portfolio.equities if eq.ticker == ticker),
+                    None,
+                )
+                if equity is None:
+                    raise ValueError("Equity not found in portfolio, but 'ALL' shares was specified")
+                # Preserve the exact position quantity when closing a long or short holding.
                 shares = equity.shares
             else:
-                raise Exception(
-                    "Equity not found in portfolio, but 'ALL' shares was specified."
-                )
-        else:
-            shares = float(shares_str)
+                shares = parse_trade_quantity(shares_str)
 
-        shares = round(float(shares), 4)
-
-        trade_equity(
-            portfolio=self.portfolio_analyzer.portfolio,
-            ticker=ticker,
-            shares=-shares,
-            db=self.db,
-            equity_service=self.equity_service,
-        )
-        self.portfolio_analyzer.analyze()
+            trade_equity(
+                portfolio=self.portfolio_analyzer.portfolio,
+                ticker=ticker,
+                shares=-shares,
+                db=self.db,
+                equity_service=self.equity_service,
+            )
+            self.portfolio_analyzer.analyze()
+        except ValueError as error:
+            print(f"INVALID SELL - {error}")
+        except Exception as error:
+            print(f"Exception occurred while trying to sell asset: {error}")
 
     def do_deposit(self, args: str) -> None:
         """

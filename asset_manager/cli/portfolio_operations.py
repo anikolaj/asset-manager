@@ -15,14 +15,41 @@ def trade_equity(
     db: Database,
     equity_service: EquityService,
 ) -> None:
+    # Negative shares represent sells; reject invalid orders before requesting quotes.
+    if not isfinite(shares) or shares == 0:
+        raise ValueError("trade quantity must be nonzero and finite")
+    ticker = ticker.strip().upper()
+    if not ticker:
+        raise ValueError("ticker must not be empty")
+
     now = datetime.now()
     price, previous_day_price = equity_service.get_equity_prices(ticker)
+    if not isfinite(price) or price <= 0:
+        raise ValueError("trade price must be positive and finite")
+    if not isfinite(previous_day_price) or previous_day_price <= 0:
+        raise ValueError("previous day price must be positive and finite")
 
-    if (price * shares) > portfolio.cash:
+    # Validate computed values as well, since finite inputs can overflow when combined.
+    trade_value = price * shares
+    if not isfinite(trade_value):
+        raise ValueError("trade value must be finite")
+
+    new_cash = portfolio.cash - trade_value
+    if not isfinite(portfolio.cash) or not isfinite(new_cash):
+        raise ValueError("resulting cash balance must be finite")
+
+    if trade_value > portfolio.cash:
         raise ValueError("cash balance is too low to purchase this block of assets")
 
     equity = next((eq for eq in portfolio.equities if eq.ticker == ticker), None)
+    if equity is None:
+        year_start_price = equity_service.get_equity_year_start_price(ticker)
+        if not isfinite(year_start_price) or year_start_price <= 0:
+            raise ValueError("year start price must be positive and finite")
+    elif not isfinite(equity.shares + shares):
+        raise ValueError("resulting share quantity must be finite")
 
+    # All order inputs and required prices are valid before any portfolio mutation.
     if equity is None:
         # add equity to the portfolio if not found
         portfolio.equities.append(
@@ -31,7 +58,7 @@ def trade_equity(
                 shares=shares,
                 price=price,
                 previous_day_price=previous_day_price,
-                year_start_price=equity_service.get_equity_year_start_price(ticker),
+                year_start_price=year_start_price,
                 lots=[Lot(shares=shares, price=price, execution_time=now)],
             )
         )
@@ -50,7 +77,7 @@ def trade_equity(
     portfolio.trades.append(
         Trade(ticker=ticker, price=price, shares=shares, execution_time=now)
     )
-    portfolio.cash = round(portfolio.cash - (price * shares), 2)
+    portfolio.cash = round(new_cash, 2)
 
     db.save_portfolio(portfolio)
 
@@ -62,7 +89,11 @@ def deposit(portfolio: Portfolio, deposit_amount: float, db: Database) -> None:
     if not isfinite(deposit_amount) or deposit_amount <= 0:
         raise ValueError("deposit amount must be positive and finite")
 
-    portfolio.cash += deposit_amount
+    new_cash = portfolio.cash + deposit_amount
+    if not isfinite(portfolio.cash) or not isfinite(new_cash):
+        raise ValueError("resulting cash balance must be finite")
+
+    portfolio.cash = new_cash
     portfolio.cash_flows.append(
         CashFlow(
             amount=deposit_amount,

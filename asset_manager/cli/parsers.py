@@ -3,6 +3,7 @@
 import argparse
 import shlex
 from datetime import date
+from math import isfinite
 
 
 def parse_date(value: str) -> date:
@@ -14,6 +15,14 @@ def parse_date(value: str) -> date:
         return parsed
     except ValueError as error:
         raise argparse.ArgumentTypeError("dates must be valid calendar dates in YYYY-MM-DD format") from error
+
+
+def parse_trade_quantity(value: str) -> float:
+    """Parse a positive share quantity at the CLI's four-decimal precision."""
+    shares = round(float(value), 4)
+    if not isfinite(shares) or shares <= 0:
+        raise ValueError("share quantity must be positive and finite after rounding to four decimal places")
+    return shares
 
 
 def parse_analyze_arguments(args: str) -> argparse.Namespace:
