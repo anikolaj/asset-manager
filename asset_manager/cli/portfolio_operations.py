@@ -22,6 +22,14 @@ def trade_equity(
     if not ticker:
         raise ValueError("ticker must not be empty")
 
+    equity = next((eq for eq in portfolio.equities if eq.ticker == ticker), None)
+    resulting_shares = (equity.shares if equity is not None else 0) + shares
+    if not isfinite(resulting_shares):
+        raise ValueError("resulting share quantity must be finite")
+    # Temporarily block opening or increasing shorts; buys can still cover existing shorts.
+    if shares < 0 and resulting_shares < 0:
+        raise ValueError("short selling is temporarily disabled")
+
     now = datetime.now()
     price, previous_day_price = equity_service.get_equity_prices(ticker)
     if not isfinite(price) or price <= 0:
@@ -41,13 +49,10 @@ def trade_equity(
     if trade_value > portfolio.cash:
         raise ValueError("cash balance is too low to purchase this block of assets")
 
-    equity = next((eq for eq in portfolio.equities if eq.ticker == ticker), None)
     if equity is None:
         year_start_price = equity_service.get_equity_year_start_price(ticker)
         if not isfinite(year_start_price) or year_start_price <= 0:
             raise ValueError("year start price must be positive and finite")
-    elif not isfinite(equity.shares + shares):
-        raise ValueError("resulting share quantity must be finite")
 
     # All order inputs and required prices are valid before any portfolio mutation.
     if equity is None:

@@ -47,8 +47,7 @@ def test_invalid_trade_quantity_never_fetches_or_mutates(portfolio, service, sha
 
 @pytest.mark.parametrize("invalid", [0, -1, float("nan"), float("inf"), float("-inf")])
 @pytest.mark.parametrize("field", ["price", "previous_day_price", "year_start_price"])
-@pytest.mark.parametrize("shares", [1, -1])
-def test_invalid_required_price_never_mutates_new_position(portfolio, service, invalid, field, shares):
+def test_invalid_required_price_never_mutates_new_position(portfolio, service, invalid, field):
     if field == "year_start_price":
         service.get_equity_year_start_price.return_value = invalid
     else:
@@ -56,7 +55,7 @@ def test_invalid_required_price_never_mutates_new_position(portfolio, service, i
     before = deepcopy(portfolio.to_dict())
     db = MagicMock()
     with pytest.raises(ValueError, match="price"):
-        trade_equity(portfolio, "ABC", shares, db, service)
+        trade_equity(portfolio, "ABC", 1, db, service)
     assert portfolio.to_dict() == before
     db.save_portfolio.assert_not_called()
 
@@ -74,8 +73,8 @@ def test_invalid_quote_preserves_existing_shares_lots_and_pnl(portfolio, service
     db.save_portfolio.assert_not_called()
 
 
-@pytest.mark.parametrize("shares", [1, -1])
-def test_valid_signed_trade_updates_cash_position_lot_and_trade(portfolio, service, shares):
+def test_valid_buy_updates_cash_position_lot_and_trade(portfolio, service):
+    shares = 1
     db = MagicMock()
     trade_equity(portfolio, "abc", shares, db, service)
     assert portfolio.cash == 1000 - 10 * shares
@@ -130,12 +129,13 @@ def test_trade_value_overflow_does_not_mutate(portfolio, service):
     before = deepcopy(portfolio.to_dict())
     db = MagicMock()
     with pytest.raises(ValueError, match="trade value"):
-        trade_equity(portfolio, "ABC", -1e308, db, service)
+        trade_equity(portfolio, "ABC", 1e308, db, service)
     assert portfolio.to_dict() == before
     db.save_portfolio.assert_not_called()
 
 
 def test_resulting_cash_overflow_does_not_mutate(portfolio, service):
+    add_holding(portfolio, shares=1)
     portfolio.cash = 1e308
     service.get_equity_prices.return_value = (1e308, 9)
     before = deepcopy(portfolio.to_dict())
@@ -188,6 +188,8 @@ def test_cli_invalid_quantities_do_not_fetch_mutate_or_analyze(portfolio, servic
 
 @pytest.mark.parametrize("operation, shares", [("buy", 1), ("sell", -1)])
 def test_cli_accepts_documented_buy_and_sell_commands(portfolio, service, operation, shares):
+    if operation == "sell":
+        add_holding(portfolio)
     db = MagicMock()
     analyzer = MagicMock(portfolio=portfolio)
     cli = CLI(analyzer, db, service, MagicMock())
@@ -216,3 +218,53 @@ def test_sell_all_missing_ticker_reports_error_without_mutation(portfolio, servi
     assert "INVALID SELL" in capsys.readouterr().out
     service.get_equity_prices.assert_not_called()
     db.save_portfolio.assert_not_called()
+
+
+@pytest.mark.parametrize("held, order", [(None, -1), (5, -6), (0.5, -1), (-5, -1)])
+def test_short_sales_are_rejected_before_quotes_or_mutation(portfolio, service, held, order):
+    if held is not None:
+        add_holding(portfolio, held)
+    before = deepcopy(portfolio.to_dict())
+    db = MagicMock()
+
+    with pytest.raises(ValueError, match="short selling is temporarily disabled"):
+        trade_equity(portfolio, "abc", order, db, service)
+
+    assert portfolio.to_dict() == before
+    service.get_equity_prices.assert_not_called()
+    service.get_equity_year_start_price.assert_not_called()
+    db.save_portfolio.assert_not_called()
+
+
+@pytest.mark.parametrize("held", [None, 5])
+def test_cli_rejects_short_sales_without_analyzing(portfolio, service, held, capsys):
+    if held is not None:
+        add_holding(portfolio, held)
+    before = deepcopy(portfolio.to_dict())
+    db = MagicMock()
+    analyzer = MagicMock(portfolio=portfolio)
+    cli = CLI(analyzer, db, service, MagicMock())
+
+    cli.onecmd("sell ABC 6")
+
+    assert "short selling is temporarily disabled" in capsys.readouterr().out
+    assert portfolio.to_dict() == before
+    service.get_equity_prices.assert_not_called()
+    db.save_portfolio.assert_not_called()
+    analyzer.analyze.assert_not_called()
+
+
+@pytest.mark.parametrize("shares, remaining", [(1, -4), (5, 0)])
+def test_buying_to_cover_existing_short_remains_allowed(portfolio, service, shares, remaining):
+    add_holding(portfolio, shares=-5)
+    db = MagicMock()
+
+    trade_equity(portfolio, "ABC", shares, db, service)
+
+    if remaining:
+        assert portfolio.equities[0].shares == remaining
+    else:
+        assert portfolio.equities == []
+    assert portfolio.cash == 1000 - 10 * shares
+    assert portfolio.trades[0].shares == shares
+    db.save_portfolio.assert_called_once_with(portfolio)

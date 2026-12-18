@@ -106,7 +106,7 @@ class CLI(cmd.Cmd):
         """
         Sells the specified shares of the given ticker in the command and removes from portfolio
 
-        Note - this method allows for short selling, so shares may be negative after operation
+        Short selling is temporarily disabled; sell quantities cannot exceed the owned position.
 
         Usage:
             sell <ticker> <shares>
