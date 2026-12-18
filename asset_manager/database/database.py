@@ -124,7 +124,11 @@ class Database:
         """
 
         portfolios = self.db.get_collection("portfolio")
-        portfolios.update_one({"_id": portfolio.id}, {"$set": portfolio.to_dict()})
+        result = portfolios.update_one({"_id": portfolio.id}, {"$set": portfolio.to_dict()})
+        if not result.acknowledged:
+            raise ValueError("Portfolio save was not acknowledged")
+        if result.matched_count != 1:
+            raise ValueError("Portfolio no longer exists; changes were not saved")
 
     def get_historical(self, portfolio_id: ObjectId) -> Historical:
         """Returns historical object for the portfolio stored in database

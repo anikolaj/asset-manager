@@ -95,12 +95,18 @@ class CLI(cmd.Cmd):
                 db=self.db,
                 equity_service=self.equity_service,
             )
-            self.portfolio_analyzer.analyze()
         except ValueError as error:
             print(f"INVALID BUY - {error}")
+            return
         except Exception as e:
             print("Exception occurred while trying to buy asset. Please view below")
             print(f"EXCEPTION - {e}")
+            return
+
+        try:
+            self.portfolio_analyzer.analyze()
+        except Exception as error:
+            print(f"Trade saved, but portfolio analysis failed: {error}")
 
     def do_sell(self, args: str) -> None:
         """
@@ -148,11 +154,17 @@ class CLI(cmd.Cmd):
                 db=self.db,
                 equity_service=self.equity_service,
             )
-            self.portfolio_analyzer.analyze()
         except ValueError as error:
             print(f"INVALID SELL - {error}")
+            return
         except Exception as error:
             print(f"Exception occurred while trying to sell asset: {error}")
+            return
+
+        try:
+            self.portfolio_analyzer.analyze()
+        except Exception as error:
+            print(f"Trade saved, but portfolio analysis failed: {error}")
 
     def do_deposit(self, args: str) -> None:
         """
@@ -182,6 +194,8 @@ class CLI(cmd.Cmd):
             )
         except ValueError as error:
             print(f"INVALID DEPOSIT - {error}")
+        except Exception as error:
+            print(f"Unable to deposit: {error}")
 
     def do_research(self, args: str) -> None:
         """

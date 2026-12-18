@@ -1,3 +1,4 @@
+from copy import deepcopy
 from datetime import datetime
 from math import isfinite
 
@@ -54,10 +55,12 @@ def trade_equity(
         if not isfinite(year_start_price) or year_start_price <= 0:
             raise ValueError("year start price must be positive and finite")
 
-    # All order inputs and required prices are valid before any portfolio mutation.
+    # Isolate all mutations, including nested lots and realized PnL, until the save succeeds.
+    updated = deepcopy(portfolio)
+    equity = next((eq for eq in updated.equities if eq.ticker == ticker), None)
     if equity is None:
         # add equity to the portfolio if not found
-        portfolio.equities.append(
+        updated.equities.append(
             Equity(
                 ticker=ticker,
                 shares=shares,
@@ -73,18 +76,18 @@ def trade_equity(
         equity.price = price
 
         # calculation for PnL
-        pnl.calculate_pnl(shares, price, equity, portfolio)
+        pnl.calculate_pnl(shares, price, equity, updated)
 
         # if equity shares are zero, remove from portfolio
         if equity.shares == 0:
-            portfolio.equities.remove(equity)
+            updated.equities.remove(equity)
 
-    portfolio.trades.append(
+    updated.trades.append(
         Trade(ticker=ticker, price=price, shares=shares, execution_time=now)
     )
-    portfolio.cash = round(new_cash, 2)
+    updated.cash = round(new_cash, 2)
 
-    db.save_portfolio(portfolio)
+    _save_and_commit(portfolio, updated, db)
 
     print(f"successfully added {ticker} to portfolio = {portfolio.name}")
 
@@ -98,12 +101,19 @@ def deposit(portfolio: Portfolio, deposit_amount: float, db: Database) -> None:
     if not isfinite(portfolio.cash) or not isfinite(new_cash):
         raise ValueError("resulting cash balance must be finite")
 
-    portfolio.cash = new_cash
-    portfolio.cash_flows.append(
+    updated = deepcopy(portfolio)
+    updated.cash = new_cash
+    updated.cash_flows.append(
         CashFlow(
             amount=deposit_amount,
             timestamp=datetime.now(),
             operation=CashFlowOperation.DEPOSIT,
         )
     )
-    db.save_portfolio(portfolio)
+    _save_and_commit(portfolio, updated, db)
+
+
+def _save_and_commit(portfolio: Portfolio, updated: Portfolio, db: Database) -> None:
+    """Publish a completed working copy only after persistence succeeds."""
+    db.save_portfolio(updated)
+    portfolio.__dict__.update(updated.__dict__)

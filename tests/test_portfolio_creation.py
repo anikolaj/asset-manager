@@ -3,6 +3,7 @@ from datetime import date, datetime, timedelta
 from unittest.mock import MagicMock
 
 import pytest
+from pymongo.results import UpdateResult
 
 from asset_manager.database import Database
 from asset_manager.database.entities import Historical, HistoricalData
@@ -33,6 +34,7 @@ def db():
             def update_one(query, update):
                 document = documents[query["_id"]]
                 document.update(deepcopy(update["$set"]))
+                return UpdateResult({"n": 1, "nModified": 1}, True)
 
             collection.insert_one.side_effect = insert_one
             collection.find_one.side_effect = find_one

@@ -3,6 +3,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from bson import BSON
+from pymongo.results import UpdateResult
 
 from asset_manager.cli import CLI
 from asset_manager.cli.portfolio_operations import deposit
@@ -13,6 +14,7 @@ from asset_manager.database import CashFlow, CashFlowOperation, Database
 def db():
     database = Database.__new__(Database)
     database.db = MagicMock()
+    database.db.get_collection.return_value.update_one.return_value = UpdateResult({"n": 1, "nModified": 1}, True)
     return database
 
 
@@ -74,7 +76,7 @@ def test_deposit_saves_balance_and_appends_transaction(db):
         deposit(portfolio, 125, db)
 
     assert portfolio.cash == 175
-    assert portfolio.cash_flows[0] is previous
+    assert portfolio.cash_flows[0].to_dict() == previous.to_dict()
     assert len(portfolio.cash_flows) == 2
     document = db.db.get_collection.return_value.update_one.call_args.args[1]["$set"]
     assert document["cash"] == 175
